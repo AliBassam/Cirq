@@ -416,3 +416,39 @@ def test_unclassified_ops():
     classifiers = []
     with pytest.raises(ValueError, match='not identified by any classifier'):
         cirq.transformers.stratify._get_op_class(op, classifiers)
+
+
+def test_cco_never_placed_before_controlling_measurement():
+    """Regression test: reversed-circuit pass must not move a CCO before its controlling measurement.
+
+    When the controlling measurement and the CCO act on different qubits, the reversed-circuit
+    optimisation could pack them into the same moment (saving one depth step) because the qubit
+    constraint alone does not prevent it. The resulting circuit is invalid: the CCO reads a
+    classical key that has not been written yet, raising ValueError at simulation time (#7474).
+    """
+    q = cirq.LineQubit.range(2)
+    # Measurement on q[1], CCO on q[0] — different qubits, so no qubit conflict prevents merging.
+    # Build a circuit where the reversed pass would be tempted to pack them together.
+    circuit = cirq.Circuit()
+    circuit.append(cirq.measure(q[1], key='c'))
+    # Add several CCOs on q[0] so the reversed pass gains a depth advantage by packing them early.
+    for _ in range(3):
+        circuit.append(cirq.X(q[0]).with_classical_controls('c'))
+    circuit.append(cirq.measure(q, key='m'))
+
+    result = cirq.stratified_circuit(circuit)
+
+    # Verify: for every moment, all control keys must have been measured in prior moments.
+    seen_mkeys: set[cirq.MeasurementKey] = set()
+    for i, moment in enumerate(result):
+        for op in moment.operations:
+            unsatisfied = cirq.control_keys(op) - seen_mkeys
+            assert not unsatisfied, (
+                f"Moment {i} has CCO whose control keys {unsatisfied} have not been measured yet"
+            )
+        for op in moment.operations:
+            seen_mkeys.update(cirq.measurement_key_objs(op))
+
+    # Also verify the circuit is actually simulatable.
+    simulator = cirq.Simulator()
+    simulator.run(result, repetitions=3)

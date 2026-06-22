@@ -89,11 +89,29 @@ def stratified_circuit(
             classifiers=ordered_classifiers,
             context=context or transformer_api.TransformerContext(),
         )[::-1]
-        if len(solution) < smallest_depth:
+        if len(solution) < smallest_depth and _has_valid_classical_controls(solution):
             shortest_stratified_circuit = solution
             smallest_depth = len(solution)
 
     return shortest_stratified_circuit
+
+
+def _has_valid_classical_controls(circuit: cirq.Circuit) -> bool:
+    """Returns True if every classically controlled op comes after its controlling measurement.
+
+    A circuit is invalid if any moment contains a classically controlled operation whose control
+    key has not yet been measured in any prior moment. This can happen when the reversed-circuit
+    stratification packs a CCO into the same moment as (or before) its controlling measurement.
+    """
+    seen_mkeys: set[cirq.MeasurementKey] = set()
+    for moment in circuit:
+        for op in moment.operations:
+            if protocols.control_keys(op) - seen_mkeys:
+                return False
+        seen_mkeys.update(
+            key for op in moment.operations for key in protocols.measurement_key_objs(op)
+        )
+    return True
 
 
 def _stratify_circuit(
